@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BumpFM Tester</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://unpkg.com/@solana/web3.js@1.95.3/lib/index.iife.min.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>BumpFM Tester</h1>
+      <button id="connectBtn" class="btn primary">Connect Wallet</button>
+      <div id="walletAddr" class="muted"></div>
+    </header>
+
+    <section class="card">
+      <h2>Token</h2>
+      <div class="grid">
+        <label>Mint
+          <input id="mint" placeholder="Token mint address" />
+        </label>
+        <label>RPC URL
+          <input id="rpcUrl" placeholder="http://127.0.0.1:8899" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="loadBtn" class="btn">Load Config & Curve</button>
+        <span id="status" class="muted"></span>
+      </div>
+      <div id="info" class="info"></div>
+    </section>
+
+    <section class="card">
+      <h2>Prices / Quote</h2>
+      <div class="grid">
+        <label>Desired Token Out
+          <input id="tokenOut" type="number" placeholder="1000" />
+        </label>
+        <label>Slippage (bps)
+          <input id="slippageBps" type="number" placeholder="100" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="priceBtn" class="btn">Get Price & Quote</button>
+      </div>
+      <pre id="price" class="pre"></pre>
+    </section>
+
+    <section class="card">
+      <h2>Actions</h2>
+      <div class="grid">
+        <label>SOL In (buy)
+          <input id="solIn" type="number" placeholder="0.25" />
+        </label>
+        <label>Token Out (buy exact)
+          <input id="buyExactOut" type="number" placeholder="1000" />
+        </label>
+        <label>Slippage (bps)
+          <input id="actionSlippageBps" type="number" placeholder="100" />
+        </label>
+        <label>Token In (sell)
+          <input id="sellIn" type="number" placeholder="1000" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="buyBtn" class="btn success">Buy</button>
+        <button id="buyExactBtn" class="btn primary">Buy Exact</button>
+        <button id="sellBtn" class="btn danger">Sell</button>
+      </div>
+      <pre id="logs" class="pre"></pre>
+    </section>
+
+    <footer>
+      <span class="muted">For local testing. Use Phantom in this browser.</span>
+    </footer>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
+
+

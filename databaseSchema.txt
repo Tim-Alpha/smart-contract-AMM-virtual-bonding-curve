@@ -1,0 +1,32 @@
+  name,
+  symbol,
+  tokenMint,
+  creator,
+  createdAt,
+  uri,
+  isCompleted,
+  isMigrated,
+  totalSupply,
+  currentSupply,
+  targetSol,
+  currentSol,
+----------------------
+to add
+
+description,
+image_uri,
+twitter,
+telegram,
+bonding_curve,-check
+associated_bonding_curve,-check,
+market_cap,
+video_uri,
+usd_market_cap,
+updated_at,
+complete
+
+
+
+
+
+

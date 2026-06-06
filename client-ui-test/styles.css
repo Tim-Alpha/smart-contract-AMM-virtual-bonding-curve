@@ -1,0 +1,39 @@
+:root {
+  --bg: #0b0f1a;
+  --card: #11182a;
+  --muted: #8aa0b8;
+  --text: #e9eef7;
+  --primary: #6c8cff;
+  --success: #2ecc71;
+  --danger: #e74c3c;
+  --border: #1e2a44;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+.app { max-width: 980px; margin: 24px auto; padding: 0 16px; }
+header { display: flex; align-items: center; gap: 12px; justify-content: space-between; margin-bottom: 16px; }
+h1 { font-size: 22px; margin: 0; letter-spacing: 0.3px; }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin: 16px 0; box-shadow: 0 10px 30px rgba(0,0,0,0.25); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.row { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.muted { color: var(--muted); }
+.info { margin-top: 10px; color: var(--muted); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+
+label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+input { background: #0d1424; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; outline: none; transition: border .15s ease; }
+input:focus { border-color: var(--primary); }
+
+.btn { background: #17233d; color: var(--text); border: 1px solid var(--border); padding: 10px 14px; border-radius: 10px; cursor: pointer; transition: transform .05s ease, background .2s ease, border .2s ease; }
+.btn:hover { background: #1a2a4d; }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--primary); border-color: transparent; color: white; }
+.btn.success { background: var(--success); border-color: transparent; color: white; }
+.btn.danger { background: var(--danger); border-color: transparent; color: white; }
+
+.pre { background: #0d1424; border: 1px solid var(--border); border-radius: 10px; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+
+footer { margin: 18px 4px; text-align: right; }
+
+

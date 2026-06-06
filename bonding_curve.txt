@@ -1,0 +1,376 @@
+use anchor_lang::prelude::*;
+use anchor_spl::token::Mint;
+
+use crate::errors::PumpError;
+use crate::utils::{sol_transfer_from_user, token_transfer_user, token_transfer_with_signer, sol_transfer_program_accounts};
+
+#[account]
+pub struct BondingCurve {
+    // Constants for token economics
+    pub total_supply: u64,      // 1B tokens with 9 decimals
+    pub target_sol: u64,        // Funding goal in lamports
+    pub target_tokens: u64,     // Funding supply with 9 decimals
+    
+    // Real balances on the curve
+    pub real_token_reserves: u64,
+    pub real_sol_reserves: u64,
+    
+    // True if curve reached limit
+    pub is_completed: bool,
+    pub is_migrated: bool,
+    pub bump: u8,
+}
+
+impl<'info> BondingCurve {
+    pub const SEED_PREFIX: &'static str = "bonding-curve";
+    pub const LEN: usize = 8 + 8 * 5 + 1 + 1 + 1;  // Update size calculation (removed a and b)
+
+    pub const TOTAL_SUPPLY: u64 = 1_000_000_000_000_000;    // 1B tokens with 6 decimals
+    pub const TARGET_SOL: u64 = 85_000_000_000;                 // 85 SOL in lamports
+    pub const TARGET_TOKENS: u64 = 800_000_000_000_000;     // 800M tokens with 6 decimals
+
+    //  get signer for bonding curve PDA
+    pub fn get_signer<'a>(mint: &'a Pubkey, bump: &'a u8) -> [&'a [u8]; 3] {
+        [
+            Self::SEED_PREFIX.as_bytes(),
+            mint.as_ref(),
+            std::slice::from_ref(bump),
+        ]
+    }
+
+    // Calculate amount out and fee for both buy and sell
+    fn calc_amount_out(
+        &self,
+        amount_in: u64,
+        _token_decimal: u8,
+        direction: u8,
+        fee_percent: f64,
+    ) -> Result<(u64, u64)> {
+        msg!("Input amount: {}", amount_in);
+        msg!("Fee percent: {}", fee_percent);
+
+        if direction == 0 {
+            // Buy tokens with SOL
+            // Fee is calculated from SOL input
+            let fee_lamports = ((amount_in as f64) * fee_percent / 100.0) as u64;
+            let adjusted_amount = amount_in
+                .checked_sub(fee_lamports)
+                .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+
+            msg!("Fee amount: {}", fee_lamports);
+            msg!("Adjusted amount after fee: {}", adjusted_amount);
+            msg!("Direction: Buy (SOL -> Token)");
+
+            // Calculate tokens out using adjusted SOL amount
+            let amount_out = self.get_amount_out(adjusted_amount)?;
+            Ok((amount_out, fee_lamports))
+        } else {
+            // Sell tokens for SOL
+            msg!("Direction: Sell (Token -> SOL)");
+            
+            // First calculate total SOL output for all tokens
+            let total_sol_out = self.get_funds_received(amount_in)?;
+            msg!("Total SOL output before fee: {}", total_sol_out);
+
+            // Calculate fee from SOL output
+            let fee_lamports = ((total_sol_out as f64) * fee_percent / 100.0) as u64;
+            let adjusted_amount = total_sol_out
+                .checked_sub(fee_lamports)
+                .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+
+            msg!("SOL fee amount: {}", fee_lamports);
+            msg!("Adjusted SOL amount after fee: {}", adjusted_amount);
+
+            Ok((adjusted_amount, fee_lamports))
+        }
+    }
+
+    // Calculate tokens out for given SOL input (exponential curve)
+    fn get_amount_out(&self, delta_y: u64) -> Result<u64> {
+        msg!("get_amount_out - SOL input (lamports): {}", delta_y);
+        
+        if delta_y == 0 {
+            return Ok(0);
+        }
+        
+        // Calculate curve parameters
+        let b = 5.0 / (Self::TARGET_TOKENS as f64);
+        let exp_b_x = (b * Self::TARGET_TOKENS as f64).exp();
+        let a = (Self::TARGET_SOL as f64 * b) / (exp_b_x - 1.0);
+        
+        let x0 = self.real_token_reserves as f64;
+        let delta_y_f64 = delta_y as f64;
+        
+        // For exponential curve: x1 = ln(e^(b*x0) + (delta_y * b / a)) / b
+        let exp_b_x0 = (b * x0).exp();
+        let exp_b_x1 = exp_b_x0 + (delta_y_f64 * b / a);
+        
+        if exp_b_x1 <= 0.0 {
+            return Err(PumpError::CalculationError.into());
+        }
+        
+        let x1 = exp_b_x1.ln() / b;
+        let delta_x = x1 - x0;
+        
+        // Ensure we don't exceed available supply
+        let available_supply = Self::TARGET_TOKENS.saturating_sub(self.real_token_reserves);
+        let tokens_out = (delta_x.round() as u64).min(available_supply);
+        
+        msg!("get_amount_out - Tokens out: {}", tokens_out);
+        Ok(tokens_out)
+    }
+
+    // Calculate SOL out for given token input (exponential curve)
+    fn get_funds_received(&self, delta_x: u64) -> Result<u64> {
+        msg!("get_funds_received - Token input: {}", delta_x);
+        
+        if delta_x == 0 || delta_x > self.real_token_reserves {
+            return Err(PumpError::InvalidTokenAmount.into());
+        }
+        
+        // Calculate curve parameters
+        let b = 5.0 / (Self::TARGET_TOKENS as f64);
+        let exp_b_x = (b * Self::TARGET_TOKENS as f64).exp();
+        let a = (Self::TARGET_SOL as f64 * b) / (exp_b_x - 1.0);
+        
+        let x0 = self.real_token_reserves as f64;
+        let delta_x_f64 = delta_x as f64;
+        let x1 = x0 - delta_x_f64;
+        
+        // For exponential curve: delta_y = (a/b) * (e^(b*x0) - e^(b*x1))
+        let exp_b_x0 = (b * x0).exp();
+        let exp_b_x1 = (b * x1).exp();
+        let delta_y = (a / b) * (exp_b_x0 - exp_b_x1);
+        
+        // Convert to u64, ensuring we don't exceed available SOL
+        let sol_out = delta_y.round() as u64;
+        
+        msg!("get_funds_received - SOL out (lamports): {}", sol_out);
+        Ok(sol_out)
+    }
+
+    // Modify the calculate_max_input_for_remaining to account for fees
+    fn calculate_max_input_with_fees(&self, fee_percent: f64) -> Result<u64> {
+        // Calculate remaining tokens
+        let remaining_tokens = Self::TARGET_TOKENS
+            .checked_sub(self.real_token_reserves)
+            .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+            
+        if remaining_tokens == 0 {
+            return Ok(0);
+        }
+        
+        // Calculate curve parameters
+        let b = 5.0 / (Self::TARGET_TOKENS as f64);
+        let exp_b_x = (b * Self::TARGET_TOKENS as f64).exp();
+        let a = (Self::TARGET_SOL as f64 * b) / (exp_b_x - 1.0);
+        
+        let x0 = self.real_token_reserves as f64;
+        let x1 = x0 + remaining_tokens as f64;
+        
+        // For exponential curve: delta_y = (a/b) * (e^(b*x1) - e^(b*x0))
+        let exp_b_x0 = (b * x0).exp();
+        let exp_b_x1 = (b * x1).exp();
+        let base_input = (a / b) * (exp_b_x1 - exp_b_x0);
+        
+        // Adjust for fees: final_amount = base_amount / (1 - fee_percentage)
+        let adjusted_input = (base_input / (1.0 - fee_percent / 100.0)) as u64;
+
+        Ok(adjusted_input)
+    }
+
+    // Modified buy function
+    pub fn buy(
+        &mut self,
+        token_mint: &Account<'info, Mint>,
+        curve_limit: u64,
+        user: &Signer<'info>,
+        curve_pda: &mut AccountInfo<'info>,
+        fee_recipient: &mut AccountInfo<'info>,
+        user_ata: &mut AccountInfo<'info>,
+        curve_ata: &mut AccountInfo<'info>,
+        amount_in: u64,
+        min_amount_out: u64,
+        fee_percent: f64,
+        curve_bump: u8,
+        system_program: &AccountInfo<'info>,
+        token_program: &AccountInfo<'info>,
+    ) -> Result<bool> {
+        // Calculate exact amount needed including fees
+        let max_possible_input = self.calculate_max_input_with_fees(fee_percent)?;
+        
+        // If user's input is more than needed, use only what's necessary
+        let actual_input = std::cmp::min(amount_in, max_possible_input);
+        
+        // Calculate actual output and fees
+        let (amount_out, fee_lamports) =
+            self.calc_amount_out(actual_input, 0, 0, fee_percent)?;
+
+        // Verify we're not exceeding target tokens
+        let new_token_reserves = self.real_token_reserves
+            .checked_add(amount_out)
+            .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+        require!(
+            new_token_reserves <= Self::TARGET_TOKENS,
+            PumpError::ExceedsTargetTokens
+        );
+        msg!("Amount Out: {}", amount_out);
+
+        // Check minimum amount out
+        require!(
+            amount_out >= min_amount_out,
+            PumpError::ReturnAmountTooSmall
+        );
+
+        // Transfer fee
+        sol_transfer_from_user(
+            &user, 
+            fee_recipient, 
+            system_program, 
+            fee_lamports
+        )?;
+        
+        // Transfer actual SOL amount to curve
+        sol_transfer_from_user(
+            &user, 
+            curve_pda, 
+            system_program, 
+            actual_input
+        )?;
+
+        // Transfer tokens
+        token_transfer_with_signer(
+            curve_ata,
+            curve_pda,
+            user_ata,
+            token_program,
+            &[&BondingCurve::get_signer(&token_mint.key(), &curve_bump)],
+            amount_out,
+        )?;
+
+        // Update reserves
+        self.real_token_reserves = self.real_token_reserves
+            .checked_add(amount_out)
+            .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+        self.real_sol_reserves = self.real_sol_reserves
+            .checked_add(actual_input - fee_lamports)
+            .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+
+        // Check if completed
+        if self.real_sol_reserves >= curve_limit {
+            msg!("Curve completed");
+            self.is_completed = true;
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+
+    pub fn update_reserves(&mut self, sol_reserves: u64, token_reserves: u64) -> Result<bool> {
+        self.real_sol_reserves = sol_reserves;
+        self.real_token_reserves = token_reserves;
+        Ok(false)
+    }
+
+    //  swap token for sol
+    pub fn sell(
+        &mut self,
+        token_mint: &Account<'info, Mint>,
+        user: &Signer<'info>,
+        curve_pda: &mut AccountInfo<'info>,
+        fee_recipient: &mut AccountInfo<'info>,
+        user_ata: &mut AccountInfo<'info>,
+        curve_ata: &mut AccountInfo<'info>,
+        amount_in: u64,
+        min_amount_out: u64,
+        fee_percent: f64,
+        _curve_bump: u8,
+        _system_program: &AccountInfo<'info>,
+        token_program: &AccountInfo<'info>,
+    ) -> Result<()> {
+        let (amount_out, fee_lamports) =
+            self.calc_amount_out(amount_in, token_mint.decimals, 1, fee_percent)?;
+
+        require!(
+            amount_out >= min_amount_out,
+            PumpError::ReturnAmountTooSmall
+        );
+
+        // Check curve_pda SOL balance
+        let curve_sol_balance = curve_pda.lamports();
+        msg!("Curve PDA SOL balance: {} lamports", curve_sol_balance);
+        
+        // Check if curve has enough SOL
+        let total_sol_needed = amount_out.checked_add(fee_lamports)
+            .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+        require!(
+            curve_sol_balance >= total_sol_needed,
+            PumpError::InsufficientSolBalance
+        );
+
+        // First transfer tokens from user to curve
+        msg!("Transferring {} tokens from user to curve", amount_in);
+        token_transfer_user(
+            user_ata,
+            user,
+            curve_ata,
+            token_program,
+            amount_in,
+        )?;
+
+        // Transfer SOL fee from curve to fee recipient
+        msg!("Transferring {} SOL fee from curve to fee recipient", fee_lamports);
+        sol_transfer_program_accounts(
+            curve_pda,
+            fee_recipient,
+            fee_lamports,
+        )?;
+
+        // Transfer SOL from curve to user
+        msg!("Transferring {} SOL from curve to user", amount_out);
+        sol_transfer_program_accounts(
+            curve_pda,
+            &user.to_account_info(),
+            amount_out,
+        )?;
+
+        // Update reserves
+        let new_token_reserves = self.real_token_reserves
+            .checked_sub(amount_in)
+            .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+
+        let new_sol_reserves = self.real_sol_reserves
+            .checked_sub(amount_out + fee_lamports)
+            .ok_or(PumpError::OverflowOrUnderflowOccurred)?;
+
+        msg!("New reserves - Token: {}, SOL: {}", new_token_reserves, new_sol_reserves);
+        self.update_reserves(new_sol_reserves, new_token_reserves)?;
+
+
+        Ok(())
+    }
+}
+
+// // Helper functions for exponential calculations
+// fn calculate_exp(x: u128) -> u128 {
+//     // Simple exponential approximation for demo
+//     // In production, use a proper fixed-point math library
+//     let base = 271828; // e * 100000
+//     let mut result: u128 = base;
+//     for _ in 0..x {
+//         result = result.saturating_mul(base).saturating_div(100000);
+//     }
+//     result
+// }
+
+// fn calculate_ln(x: u128) -> u128 {
+//     // Simple natural log approximation for demo
+//     // In production, use a proper fixed-point math library
+//     let mut n = 0;
+//     let mut val = x;
+//     while val >= 271828 { // e * 100000
+//         n += 1;
+//         val = val.saturating_div(271828);
+//     }
+//     n * 100000
+// }

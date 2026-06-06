@@ -1,0 +1,10 @@
+1. Only user is going to pay the fee for token launch.
+2. ATA account creation should be happen in same transaction.
+3. Make sure that User Fee will be collect both on Buy and Sell.
+4. make sure contact run & pause successfully.
+5. Freeze mint Authority for tokens.
+6. Make sure slipage working correctly.
+7. Max 10 logs allowed. ( DO R&D on it.) * Because transaction log not register after 160.
+8. Anchor framework requiremnts -> 0.29.0
+9. From config file try to reduce number of parameter
+10. 
